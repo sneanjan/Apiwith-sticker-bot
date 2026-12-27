@@ -95,17 +95,41 @@ async function rabbitDownload(ytUrl) {
   throw new Error("Rabbit unknown content-type: " + ct);
 }
 
+// Converts to a WhatsApp voice note. Throws if the download is not real audio
+// (error page, JSON, broken file), so getAudio moves on to the next source.
+async function withOgg({ title, buffer }) {
+  const inFile = tmpFile("bin");
+  const outFile = tmpFile("ogg");
+  try {
+    fs.writeFileSync(inFile, buffer);
+    await execAsync(
+      `"${FFMPEG_PATH}" -v error -y -i "${inFile}" -vn -c:a libopus -b:a 64k -vbr on -application voip -ar 48000 -ac 1 "${outFile}"`
+    );
+    const ogg = fs.readFileSync(outFile);
+    if (ogg.length < 4096) throw new Error("audio is empty");
+    return { title, ogg };
+  } catch (e) {
+    const why = e?.stderr?.trim().split("\n").pop() || e?.message || String(e);
+    console.warn(`[song] bad audio (${buffer.length} bytes): ${why}`);
+    throw new Error("bad audio file");
+  } finally {
+    for (const f of [inFile, outFile]) {
+      try { if (fs.existsSync(f)) fs.unlinkSync(f); } catch (_) {}
+    }
+  }
+}
+
 // Order: 1) RABBIT by song name  2) yt-search + RABBIT yt-dl  3) ytStreamer fallback
 async function getAudio(query) {
   const errors = [];
   try {
-    return await rabbitPlayByName(query);
+    return await withOgg(await rabbitPlayByName(query));
   } catch (e) {
     errors.push("play: " + describeError(e));
   }
   try {
     const video = await searchSong(query);
-    return { title: video.title || query, buffer: await rabbitDownload(video.url) };
+    return await withOgg({ title: video.title || query, buffer: await rabbitDownload(video.url) });
   } catch (e) {
     errors.push("yt-dl: " + describeError(e));
   }
@@ -117,7 +141,7 @@ async function getAudio(query) {
       timeout: 120000,
       maxRedirects: 10,
     });
-    return { title: r.title || query, buffer: Buffer.from(audioRes.data) };
+    return await withOgg({ title: r.title || query, buffer: Buffer.from(audioRes.data) });
   } catch (e) {
     errors.push("fallback: " + describeError(e));
   }
@@ -126,39 +150,16 @@ async function getAudio(query) {
 
 async function handlePlay(message, query) {
   const sock = message.conn || message.sock;
-  let mp3File, oggFile;
-  try {
-    await resolveFfmpeg();
-    const { title, buffer: audioBuf } = await getAudio(query);
+  await resolveFfmpeg();
+  const { title, ogg } = await getAudio(query);
 
-    await message.react("🍂");
-
-    mp3File = tmpFile("mp3");
-    fs.writeFileSync(mp3File, audioBuf);
-    oggFile = tmpFile("ogg");
-    let sendPayload;
-    try {
-      await execAsync(
-        `"${FFMPEG_PATH}" -y -i "${mp3File}" -c:a libopus -b:a 64k -vbr on -application voip -ar 48000 -ac 1 "${oggFile}"`
-      );
-      sendPayload = { audio: fs.readFileSync(oggFile), mimetype: "audio/ogg; codecs=opus", ptt: true };
-    } catch (convErr) {
-      console.warn("[song] ogg conversion failed, sending mp3:", convErr?.message);
-      sendPayload = {
-        audio: audioBuf,
-        mimetype: "audio/mpeg",
-        fileName: `${(title || "song").replace(/[^\w\s]/gi, "")}.mp3`,
-        ptt: false,
-      };
-    }
-
-    await message.send(`𝙰𝙽𝙹𝙰𝙽 𝙳𝙷𝙰𝚁 ʬ 合\n> ${title}`);
-    await sock.sendMessage(message.from, sendPayload, { quoted: message.raw || message.mek });
-  } finally {
-    for (const f of [mp3File, oggFile]) {
-      try { if (f && fs.existsSync(f)) fs.unlinkSync(f); } catch (_) {}
-    }
-  }
+  await message.react("🍂");
+  await message.send(`𝙰𝙽𝙹𝙰𝙽 𝙳𝙷𝙰𝚁 ʬ 合\n> ${title}`);
+  await sock.sendMessage(
+    message.from,
+    { audio: ogg, mimetype: "audio/ogg; codecs=opus", ptt: true },
+    { quoted: message.raw || message.mek }
+  );
 }
 
 Module({
