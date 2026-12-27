@@ -103,26 +103,26 @@ app.get("/pair/:num/", async (req, res) => {
   const cleanNumber = String(phone || "").replace(/[^0-9]/g, "");
 
   try {
-    const sock = await manager.start(cleanNumber);
-    if (!sock) throw new Error("Failed to create socket");
-
-    try {
-      await waitForOpen(sock, 20000);
-    } catch (waitErr) {
-      // Log but proceed to attempt requestPairingCode once the socket might be usable
-      console.warn(`⚠️ [${sid}] waitForOpen warning: ${waitErr.message}`);
+    // Pairing codes must be requested BEFORE the connection opens, so only give
+    // the socket a few seconds to be ready. Retry if it had just been closed.
+    let lastError;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const sock = await manager.start(cleanNumber);
+        if (!sock) throw new Error("Failed to create socket");
+        if (sock.authState?.creds?.registered) {
+          return res.json({ ok: false, error: "This number is already linked" });
+        }
+        await new Promise((r) => setTimeout(r, 3000));
+        const code = await sock.requestPairingCode(cleanNumber);
+        return res.json({ ok: true, sessionId: sid, cleanNumber, code });
+      } catch (e) {
+        lastError = e;
+        console.warn(`[${sid}] pairing attempt ${attempt + 1} failed: ${e?.message || e}`);
+        await new Promise((r) => setTimeout(r, 3000));
+      }
     }
-
-    if (!sock.requestPairingCode)
-      throw new Error("Pairing not supported by this socket");
-    const code = await sock.requestPairingCode(cleanNumber);
-
-    return res.json({
-      ok: true,
-      sessionId: sid,
-      cleanNumber,
-      code,
-    });
+    throw lastError;
   } catch (e) {
     return res.status(500).json({
       ok: false,
