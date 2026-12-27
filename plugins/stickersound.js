@@ -10,10 +10,8 @@ import { Module } from "../lib/plugins.js";
 const execAsync = promisify(exec);
 const RABBIT_API_BASE = "https://rabbitapi.zone.id";
 
-// 👇 EDIT THESE
-const CLIP_SECONDS = 15;            // gaan theke koto second kete sticker-e jabe
-const SEND_AUDIO_SEPARATELY = false; // true korle sticker-er pore gaan alada voice note-o jabe
-                                     // (jodi sticker-e sound na ashe, eta true kore dao)
+const CLIP_SECONDS = 15;
+const SEND_AUDIO_SEPARATELY = false;
 
 function tmpFile(ext) {
   return path.join(os.tmpdir(), `${crypto.randomBytes(6).toString("hex")}.${ext}`);
@@ -70,8 +68,6 @@ async function rabbitDownload(ytUrl) {
 }
 
 async function getAudioFile(query) {
-  // 1) song name straight to RABBIT (/api/play?q=) — verified working response:
-  //    { status: true, result: { title, url, thumbnail } }
   try {
     const apiRes = await axios.get(
       `${RABBIT_API_BASE}/api/play?q=${encodeURIComponent(query)}`,
@@ -92,7 +88,6 @@ async function getAudioFile(query) {
     console.warn("[soundsticker] /api/play failed, trying yt-dl:", e?.message);
   }
 
-  // 2) fallback: yt-search + /api/v2/yt-dl
   const ytUrl = await searchSong(query);
   const { audioBuffer, title } = await rabbitDownload(ytUrl);
   const file = tmpFile("mp3");
@@ -127,10 +122,9 @@ Module({
     const { file: f, title } = await getAudioFile(q);
     songFile = f;
 
-    // song-er shuru theke CLIP_SECONDS second kete nao
     audioFile = tmpFile("ogg");
     await execAsync(
-      `"${FFMPEG_PATH}" -y -i "${songFile}" -t ${CLIP_SECONDS} -c:a libopus -ac 1 -b:a 32k "${audioFile}"`
+      `"${FFMPEG_PATH}" -y -i "${songFile}" -t ${CLIP_SECONDS} -ar 48000 -c:a libopus -ac 1 -b:a 32k "${audioFile}"`
     );
 
     await message.react("🎵");
